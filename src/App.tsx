@@ -5,6 +5,7 @@ import type {
   ClientRoomState,
   ClientToServerMessage,
   PlayerProfile,
+  PublicRoomSummary,
   RoomSettings,
   ServerToClientMessage,
 } from './shared/mahjongTypes.ts';
@@ -24,6 +25,8 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<'lobby' | 'ranking' | 'rules' | 'admin'>('lobby');
   const [inQueue, setInQueue] = useState(false);
   const [queueSize, setQueueSize] = useState(0);
+  const [onlineCount, setOnlineCount] = useState(1);
+  const [liveRooms, setLiveRooms] = useState<PublicRoomSummary[]>([]);
   const [room, setRoom] = useState<ClientRoomState | null>(null);
   const [game, setGame] = useState<ClientGameState | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -49,6 +52,7 @@ export default function App() {
 
     let disposed = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
 
     const connect = () => {
       if (disposed) return;
@@ -58,10 +62,18 @@ export default function App() {
       wsRef.current = ws;
 
       ws.onopen = () => {
+        if (disposed || wsRef.current !== ws) return;
         ws.send(JSON.stringify({ type: 'auth:token', token: authToken } satisfies ClientToServerMessage));
+        if (pingTimer) clearInterval(pingTimer);
+        pingTimer = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping' } satisfies ClientToServerMessage));
+          }
+        }, 20000);
       };
 
       ws.onmessage = (event) => {
+        if (disposed || wsRef.current !== ws) return;
         let msg: ServerToClientMessage;
         try {
           msg = JSON.parse(event.data as string) as ServerToClientMessage;
@@ -69,9 +81,12 @@ export default function App() {
           return;
         }
 
+        if (msg.type === 'pong') return;
+
         if (msg.type === 'auth:ok') {
           setProfile(msg.profile);
           setQueueSize(msg.queueSize);
+          setOnlineCount(msg.onlineCount);
           if (pendingRoomInviteRef.current) {
             const code = pendingRoomInviteRef.current;
             pendingRoomInviteRef.current = null;
@@ -82,18 +97,27 @@ export default function App() {
 
         if (msg.type === 'auth:kicked') {
           disposed = true;
+          if (pingTimer) clearInterval(pingTimer);
           setAuthNotice(msg.reason);
           setAuthToken(null);
           setProfile(null);
           setRoom(null);
           setGame(null);
           setInQueue(false);
+          setActiveTab('lobby');
           return;
         }
 
         if (msg.type === 'queue:update') {
           setInQueue(msg.inQueue);
           setQueueSize(msg.queueSize);
+          if (typeof msg.onlineCount === 'number') setOnlineCount(msg.onlineCount);
+          return;
+        }
+
+        if (msg.type === 'rooms:update') {
+          setLiveRooms(msg.rooms);
+          setOnlineCount(msg.onlineCount);
           return;
         }
 
@@ -126,7 +150,11 @@ export default function App() {
       };
 
       ws.onclose = () => {
-        if (!disposed) {
+        if (pingTimer) {
+          clearInterval(pingTimer);
+          pingTimer = null;
+        }
+        if (!disposed && wsRef.current === ws) {
           reconnectTimer = setTimeout(connect, 2000);
         }
       };
@@ -135,6 +163,7 @@ export default function App() {
     connect();
     return () => {
       disposed = true;
+      if (pingTimer) clearInterval(pingTimer);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       wsRef.current?.close();
     };
@@ -312,6 +341,8 @@ export default function App() {
             profile={profile}
             inQueue={inQueue}
             queueSize={queueSize}
+            onlineCount={onlineCount}
+            liveRooms={liveRooms}
             room={room}
             errorMsg={errorMsg}
             onJoinQueue={() => send({ type: 'queue:join' })}
@@ -332,8 +363,18 @@ export default function App() {
         ) : activeTab === 'ranking' ? (
           <LeaderboardView
             profile={profile}
+            authToken={authToken}
             onUpdateProfile={handleUpdateDisplayName}
             onLogout={handleLogout}
+            onAccountDeleted={() => {
+              setAuthNotice('Akun Anda telah dihapus. Anda dapat mendaftar kembali kapan saja.');
+              setAuthToken(null);
+              setProfile(null);
+              setRoom(null);
+              setGame(null);
+              setInQueue(false);
+              setActiveTab('lobby');
+            }}
           />
         ) : activeTab === 'admin' && profile.isAdmin ? (
           <AdminPanelView authToken={authToken} currentProfile={profile} />

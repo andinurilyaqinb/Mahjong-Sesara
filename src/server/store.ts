@@ -15,6 +15,7 @@ interface AccountAuth {
 }
 
 interface AdminCredential {
+  username?: string;
   salt: string;
   passwordHash: string;
   claimedAt: number;
@@ -159,6 +160,17 @@ class PersistentStore {
     return (process.env.ADMIN_PASSCODE ?? '').trim();
   }
 
+  getAdminUsername(): string {
+    if (this.data.adminCredential?.username) {
+      return this.data.adminCredential.username;
+    }
+    const envUser = (process.env.ADMIN_USERNAME ?? '').trim().toLowerCase();
+    if (envUser && /^[a-z0-9_]{3,20}$/.test(envUser)) {
+      return envUser;
+    }
+    return this.data.profiles[ADMIN_PLAYER_ID]?.username || ADMIN_USERNAME;
+  }
+
   private load(): StoreData {
     try {
       if (!fs.existsSync(DATA_DIR)) {
@@ -210,13 +222,14 @@ class PersistentStore {
     this.saveRaw(this.data);
   }
 
-  private ensureAdminProfile(displayName?: string): PlayerProfile {
+  private ensureAdminProfile(displayName?: string, usernameOverride?: string): PlayerProfile {
+    const targetUsername = usernameOverride || this.getAdminUsername();
     let profile = this.data.profiles[ADMIN_PLAYER_ID];
     if (!profile) {
       profile = {
         id: ADMIN_PLAYER_ID,
-        username: ADMIN_USERNAME,
-        name: (displayName || 'Admin Sesara').trim().slice(0, 24) || 'Admin Sesara',
+        username: targetUsername,
+        name: (displayName || 'Admin Utama').trim().slice(0, 24) || 'Admin Utama',
         avatarIndex: 0,
         isAdmin: true,
         elo: 1500,
@@ -234,9 +247,21 @@ class PersistentStore {
       };
       this.data.profiles[ADMIN_PLAYER_ID] = profile;
       this.save();
-    } else if (!profile.isAdmin) {
-      profile.isAdmin = true;
-      this.save();
+    } else {
+      let changed = false;
+      if (!profile.isAdmin) {
+        profile.isAdmin = true;
+        changed = true;
+      }
+      if (usernameOverride && profile.username !== usernameOverride) {
+        profile.username = usernameOverride;
+        changed = true;
+      }
+      if (displayName && displayName.trim().length >= 2 && profile.name !== displayName.trim().slice(0, 24)) {
+        profile.name = displayName.trim().slice(0, 24);
+        changed = true;
+      }
+      if (changed) this.save();
     }
     return profile;
   }
@@ -258,13 +283,30 @@ class PersistentStore {
 
   claimAdminAccount(
     password: string,
-    displayName?: string
+    displayName?: string,
+    rawUsername?: string
   ): { ok: true; token: string; profile: PlayerProfile } | { ok: false; error: string; status: number } {
     if (this.getEnvAdminPasscode() !== '' || this.data.adminCredential) {
       return {
         ok: false,
         status: 403,
         error: 'Akun admin sudah diklaim atau dikonfigurasi lewat Secrets. Silakan masuk menggunakan kata sandi admin.',
+      };
+    }
+
+    const adminUsername = (rawUsername ?? ADMIN_USERNAME).trim().toLowerCase();
+    if (!/^[a-z0-9_]{3,20}$/.test(adminUsername)) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Username admin harus 3–20 karakter (hanya huruf kecil, angka, atau garis bawah).',
+      };
+    }
+    if (this.data.accounts[adminUsername] || SEED_PLAYERS.some((s) => s.username === adminUsername)) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Username tersebut sudah digunakan pemain. Pilih username admin yang berbeda.',
       };
     }
     if (password.length < 6 || password.length > 64) {
@@ -274,11 +316,12 @@ class PersistentStore {
     const salt = crypto.randomBytes(16).toString('hex');
     const passwordHash = hashPassword(password, salt);
     this.data.adminCredential = {
+      username: adminUsername,
       salt,
       passwordHash,
       claimedAt: Date.now(),
     };
-    const profile = this.ensureAdminProfile(displayName);
+    const profile = this.ensureAdminProfile(displayName, adminUsername);
     this.save();
 
     const { token } = this.issueSingleSession(profile.id);
@@ -297,17 +340,23 @@ class PersistentStore {
         error: 'Username harus 3–20 karakter (hanya huruf kecil, angka, atau garis bawah).',
       };
     }
-    if (username === ADMIN_USERNAME || username === 'admin') {
+    const activeAdminUsername = this.getAdminUsername();
+    if (
+      username === ADMIN_USERNAME ||
+      username === activeAdminUsername ||
+      username === 'admin' ||
+      username === 'admin01'
+    ) {
       return {
         ok: false,
-        error: 'Username admin tidak dapat didaftarkan sebagai pemain biasa. Gunakan tab Admin.',
+        error: 'Username admin hanya dapat digunakan melalui tab Admin.',
       };
     }
     if (password.length < 4 || password.length > 64) {
       return { ok: false, error: 'Kata sandi / PIN minimal 4 karakter.' };
     }
     if (this.data.accounts[username] || SEED_PLAYERS.some((s) => s.username === username)) {
-      return { ok: false, error: 'Username sudah terdaftar. Silakan masuk (Login) atau pilih nama lain.' };
+      return { ok: false, error: 'Username sudah terdaftar. Silakan masuk di tab Masuk Akun.' };
     }
 
     const cleanName = (rawName || username).trim().slice(0, 24) || username;
@@ -347,6 +396,99 @@ class PersistentStore {
     return { ok: true, token, profile };
   }
 
+  adminCreatePlayer(
+    rawUsername: string,
+    rawName: string,
+    password: string
+  ): { ok: true; profile: PlayerProfile } | { ok: false; error: string } {
+    const username = rawUsername.trim().toLowerCase();
+    if (!/^[a-z0-9_]{3,20}$/.test(username)) {
+      return {
+        ok: false,
+        error: 'Username harus 3–20 karakter (hanya huruf kecil, angka, atau garis bawah).',
+      };
+    }
+    if (
+      username === ADMIN_USERNAME ||
+      username === this.getAdminUsername() ||
+      username === 'admin'
+    ) {
+      return { ok: false, error: 'Tidak dapat membuat pemain dengan username admin.' };
+    }
+    if (password.length < 4 || password.length > 64) {
+      return { ok: false, error: 'Kata sandi pemain minimal 4 karakter.' };
+    }
+    if (this.data.accounts[username] || SEED_PLAYERS.some((s) => s.username === username)) {
+      return { ok: false, error: `Username @${username} sudah terdaftar.` };
+    }
+
+    const cleanName = (rawName || username).trim().slice(0, 24) || username;
+    const playerId = `acc_${crypto.randomBytes(6).toString('hex')}`;
+    const salt = crypto.randomBytes(16).toString('hex');
+    const passwordHash = hashPassword(password, salt);
+
+    this.data.accounts[username] = {
+      playerId,
+      username,
+      salt,
+      passwordHash,
+    };
+
+    const profile: PlayerProfile = {
+      id: playerId,
+      username,
+      name: cleanName,
+      avatarIndex: Math.floor(Math.random() * 6),
+      elo: 1200,
+      rankTier: getRankTierFromElo(1200),
+      rankPoints: 200,
+      gamesPlayed: 0,
+      wins: 0,
+      firstPlaces: 0,
+      secondPlaces: 0,
+      thirdPlaces: 0,
+      fourthPlaces: 0,
+      riichiCount: 0,
+      yakumanCount: 0,
+      createdAt: Date.now(),
+    };
+    this.data.profiles[playerId] = profile;
+    this.save();
+    return { ok: true, profile };
+  }
+
+  adminResetPlayerPassword(
+    playerId: string,
+    newPassword: string
+  ): { ok: true; profile: PlayerProfile } | { ok: false; error: string; status: number } {
+    if (playerId === ADMIN_PLAYER_ID) {
+      return { ok: false, status: 400, error: 'Gunakan Secrets untuk mengganti sandi admin.' };
+    }
+    if (newPassword.length < 4 || newPassword.length > 64) {
+      return { ok: false, status: 400, error: 'Kata sandi baru minimal 4 karakter.' };
+    }
+    const prof = this.data.profiles[playerId];
+    if (!prof) {
+      return { ok: false, status: 404, error: 'Akun pemain tidak ditemukan.' };
+    }
+    const account = this.data.accounts[prof.username];
+    if (!account) {
+      return { ok: false, status: 400, error: 'Akun peringkat contoh tidak memiliki kata sandi.' };
+    }
+
+    const salt = crypto.randomBytes(16).toString('hex');
+    account.salt = salt;
+    account.passwordHash = hashPassword(newPassword, salt);
+
+    const activeTok = this.activeTokenByPlayerId.get(playerId);
+    if (activeTok) {
+      this.sessions.delete(activeTok);
+      this.activeTokenByPlayerId.delete(playerId);
+    }
+    this.save();
+    return { ok: true, profile: prof };
+  }
+
   loginAccount(
     rawUsername: string,
     password: string
@@ -354,15 +496,16 @@ class PersistentStore {
     | { ok: true; token: string; profile: PlayerProfile; replacedOldSession: boolean }
     | { ok: false; error: string } {
     const username = rawUsername.trim().toLowerCase();
+    const activeAdminUsername = this.getAdminUsername();
 
     // Admin authentication: process.env.ADMIN_PASSCODE always overrides claimed fallback hash
-    if (username === ADMIN_USERNAME) {
+    if (username === activeAdminUsername || username === ADMIN_USERNAME) {
       const envPass = this.getEnvAdminPasscode();
       if (envPass !== '') {
         if (!timingSafeStringEqual(password, envPass)) {
           return { ok: false, error: 'Kata sandi admin salah.' };
         }
-        const profile = this.ensureAdminProfile();
+        const profile = this.ensureAdminProfile(undefined, username);
         const { token, replacedOldToken } = this.issueSingleSession(profile.id);
         return { ok: true, token, profile, replacedOldSession: Boolean(replacedOldToken) };
       }
@@ -370,13 +513,19 @@ class PersistentStore {
       if (!this.data.adminCredential) {
         return {
           ok: false,
-          error: 'Akun admin belum diklaim. Silakan klaim kata sandi admin di tab Admin.',
+          error: 'Akun admin belum diaktifkan. Silakan klaim kata sandi admin di tab Admin.',
         };
+      }
+      if (
+        this.data.adminCredential.username &&
+        username !== this.data.adminCredential.username
+      ) {
+        return { ok: false, error: 'Username admin tidak sesuai.' };
       }
       if (!verifyPassword(password, this.data.adminCredential.salt, this.data.adminCredential.passwordHash)) {
         return { ok: false, error: 'Kata sandi admin salah.' };
       }
-      const profile = this.ensureAdminProfile();
+      const profile = this.ensureAdminProfile(undefined, this.data.adminCredential.username || username);
       const { token, replacedOldToken } = this.issueSingleSession(profile.id);
       return { ok: true, token, profile, replacedOldSession: Boolean(replacedOldToken) };
     }
@@ -396,6 +545,25 @@ class PersistentStore {
 
     const { token, replacedOldToken } = this.issueSingleSession(account.playerId);
     return { ok: true, token, profile, replacedOldSession: Boolean(replacedOldToken) };
+  }
+
+  deleteOwnAccount(
+    playerId: string,
+    password: string
+  ): { ok: true } | { ok: false; error: string; status: number } {
+    if (playerId === ADMIN_PLAYER_ID) {
+      return { ok: false, status: 400, error: 'Akun admin tidak dapat dihapus sendiri.' };
+    }
+    const prof = this.data.profiles[playerId];
+    if (!prof) {
+      return { ok: false, status: 404, error: 'Akun tidak ditemukan.' };
+    }
+    const account = this.data.accounts[prof.username];
+    if (!account || !verifyPassword(password, account.salt, account.passwordHash)) {
+      return { ok: false, status: 401, error: 'Kata sandi konfirmasi tidak sesuai.' };
+    }
+    this.deletePlayerAccount(playerId);
+    return { ok: true };
   }
 
   verifyToken(token: string): PlayerProfile | null {

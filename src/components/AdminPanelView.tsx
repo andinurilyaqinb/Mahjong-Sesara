@@ -1,5 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { RefreshCw, RotateCcw, Search, Shield, Trash2, XCircle } from 'lucide-react';
+import {
+  KeyRound,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Shield,
+  Trash2,
+  UserPlus,
+  XCircle,
+} from 'lucide-react';
 import type { PlayerProfile } from '../shared/mahjongTypes.ts';
 
 interface AdminRoomSeat {
@@ -38,9 +47,18 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmRoomId, setConfirmRoomId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [passwordEditId, setPasswordEditId] = useState<string | null>(null);
+  const [newPlayerPassword, setNewPlayerPassword] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // Create new player form
+  const [showCreateForm, setShowCreateForm] = useState(false);
+  const [createUsername, setCreateUsername] = useState('');
+  const [createName, setCreateName] = useState('');
+  const [createPassword, setCreatePassword] = useState('');
+  const [creating, setCreating] = useState(false);
 
   const loadOverview = useCallback(async () => {
     setLoading(true);
@@ -97,6 +115,74 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     }
   };
 
+  const handleCreatePlayer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCreating(true);
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await fetch('/api/admin/players', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          username: createUsername,
+          name: createName || createUsername,
+          password: createPassword,
+        }),
+      });
+      const data = (await res.json()) as { profile?: PlayerProfile; error?: string };
+      if (!res.ok || !data.profile) {
+        setError(data.error ?? 'Gagal mendaftarkan pemain.');
+        return;
+      }
+      setFeedback(`Akun pemain @${data.profile.username} (${data.profile.name}) berhasil dibuat.`);
+      setCreateUsername('');
+      setCreateName('');
+      setCreatePassword('');
+      setShowCreateForm(false);
+      await loadOverview();
+    } catch {
+      setError('Gagal menghubungi server.');
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleResetPassword = async (playerId: string, username: string) => {
+    if (newPlayerPassword.length < 4) {
+      setError('Kata sandi baru minimal 4 karakter.');
+      return;
+    }
+    setBusyId(playerId);
+    setError(null);
+    setFeedback(null);
+    try {
+      const res = await fetch(`/api/admin/players/${encodeURIComponent(playerId)}/password`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ password: newPlayerPassword }),
+      });
+      const data = (await res.json()) as { profile?: PlayerProfile; error?: string };
+      if (!res.ok) {
+        setError(data.error ?? 'Gagal mengganti kata sandi.');
+        return;
+      }
+      setPasswordEditId(null);
+      setNewPlayerPassword('');
+      setFeedback(`Kata sandi untuk @${username} berhasil diperbarui.`);
+    } catch {
+      setError('Gagal menghubungi server.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleResetPlayer = async (playerId: string, username: string) => {
     setBusyId(playerId);
     setError(null);
@@ -135,7 +221,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         return;
       }
       setConfirmDeleteId(null);
-      setFeedback(`Akun @${username} berhasil dihapus.`);
+      setFeedback(`Akun @${username} berhasil dihapus dan username dapat didaftarkan kembali.`);
       await loadOverview();
     } catch {
       setError('Gagal menghubungi server.');
@@ -171,15 +257,25 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void loadOverview()}
-          disabled={loading}
-          className="min-h-[44px] px-4 py-2 rounded-lg bg-[#141B18] hover:bg-[#1B2420] border border-white/15 text-xs font-semibold text-[#FAF6EE] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-        >
-          <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-          Muat Ulang Data
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => setShowCreateForm((v) => !v)}
+            className="min-h-[44px] px-4 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E1B765] text-[#111714] text-xs font-semibold flex items-center justify-center gap-2 cursor-pointer"
+          >
+            <UserPlus className="w-4 h-4" />
+            {showCreateForm ? 'Tutup Form Pemain' : 'Tambah Akun Pemain'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void loadOverview()}
+            disabled={loading}
+            className="min-h-[44px] px-4 py-2 rounded-lg bg-[#141B18] hover:bg-[#1B2420] border border-white/15 text-xs font-semibold text-[#FAF6EE] flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+          >
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            Muat Ulang Data
+          </button>
+        </div>
       </div>
 
       {feedback && (
@@ -192,6 +288,73 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
         <div className="p-3.5 rounded-lg bg-[#C83E2B]/15 border border-[#C83E2B]/40 text-xs text-[#F5C2B8]">
           {error}
         </div>
+      )}
+
+      {showCreateForm && (
+        <form
+          onSubmit={handleCreatePlayer}
+          className="bg-[#141B18] border border-[#D4A853]/35 rounded-xl p-5 space-y-4"
+        >
+          <h3 className="font-display text-lg font-bold text-[#FAF6EE]">
+            Buat Akun Pemain Baru
+          </h3>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <label className="block space-y-1.5 text-xs">
+              <span className="text-[#B8B2A6]">Username</span>
+              <input
+                type="text"
+                required
+                value={createUsername}
+                onChange={(e) =>
+                  setCreateUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))
+                }
+                placeholder="contoh: pipa01"
+                maxLength={20}
+                className="w-full min-h-[44px] bg-[#0E1311] border border-white/15 rounded-lg px-3.5 py-2 text-sm text-[#FAF6EE] placeholder:text-[#6E695F] focus:outline-none focus:border-[#D4A853]"
+              />
+            </label>
+            <label className="block space-y-1.5 text-xs">
+              <span className="text-[#B8B2A6]">Nama Tampilan</span>
+              <input
+                type="text"
+                value={createName}
+                onChange={(e) => setCreateName(e.target.value)}
+                placeholder="contoh: Pipa"
+                maxLength={24}
+                className="w-full min-h-[44px] bg-[#0E1311] border border-white/15 rounded-lg px-3.5 py-2 text-sm text-[#FAF6EE] placeholder:text-[#6E695F] focus:outline-none focus:border-[#D4A853]"
+              />
+            </label>
+            <label className="block space-y-1.5 text-xs">
+              <span className="text-[#B8B2A6]">Kata Sandi (min. 4 karakter)</span>
+              <input
+                type="password"
+                required
+                minLength={4}
+                maxLength={64}
+                value={createPassword}
+                onChange={(e) => setCreatePassword(e.target.value)}
+                placeholder="••••"
+                className="w-full min-h-[44px] bg-[#0E1311] border border-white/15 rounded-lg px-3.5 py-2 text-sm text-[#FAF6EE] placeholder:text-[#6E695F] focus:outline-none focus:border-[#D4A853]"
+              />
+            </label>
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowCreateForm(false)}
+              className="min-h-[42px] px-4 py-2 rounded-lg bg-white/10 hover:bg-white/15 text-xs text-[#D2CDC2] cursor-pointer"
+            >
+              Batal
+            </button>
+            <button
+              type="submit"
+              disabled={creating}
+              className="min-h-[42px] px-5 py-2 rounded-lg bg-[#D4A853] hover:bg-[#E1B765] text-[#111714] text-xs font-semibold cursor-pointer disabled:opacity-60"
+            >
+              {creating ? 'Menyimpan...' : 'Simpan Akun Pemain'}
+            </button>
+          </div>
+        </form>
       )}
 
       {/* Active Rooms Section */}
@@ -326,7 +489,51 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                     {p.isAdmin ? (
                       <span className="text-xs font-semibold text-[#D4A853]">Akun Admin</span>
                     ) : (
-                      <div className="inline-flex items-center justify-end gap-2">
+                      <div className="inline-flex flex-wrap items-center justify-end gap-2">
+                        {passwordEditId === p.id ? (
+                          <div className="inline-flex items-center gap-1.5">
+                            <input
+                              type="password"
+                              value={newPlayerPassword}
+                              onChange={(e) => setNewPlayerPassword(e.target.value)}
+                              placeholder="Sandi baru"
+                              minLength={4}
+                              maxLength={64}
+                              className="w-28 min-h-[38px] bg-[#0E1311] border border-[#D4A853]/50 rounded-lg px-2.5 text-xs text-[#FAF6EE]"
+                            />
+                            <button
+                              type="button"
+                              disabled={busyId === p.id}
+                              onClick={() => void handleResetPassword(p.id, p.username)}
+                              className="min-h-[38px] px-2.5 py-1 rounded-lg bg-[#D4A853] text-[#111714] text-xs font-semibold cursor-pointer"
+                            >
+                              Simpan
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPasswordEditId(null);
+                                setNewPlayerPassword('');
+                              }}
+                              className="min-h-[38px] px-2.5 py-1 rounded-lg bg-white/10 text-xs text-[#D2CDC2] cursor-pointer"
+                            >
+                              Batal
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPasswordEditId(p.id);
+                              setNewPlayerPassword('');
+                            }}
+                            className="min-h-[38px] px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-[#D2CDC2] inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <KeyRound className="w-3.5 h-3.5" />
+                            Ganti Sandi
+                          </button>
+                        )}
+
                         <button
                           type="button"
                           disabled={busyId === p.id}

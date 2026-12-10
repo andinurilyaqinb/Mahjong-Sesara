@@ -19,7 +19,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [adminNeedsClaim, setAdminNeedsClaim] = useState<boolean | null>(null);
-  const [adminUsername, setAdminUsername] = useState('admin_sesara');
+  const [adminUsername, setAdminUsername] = useState('admin01');
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -31,7 +31,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       if (typeof data.needsClaim === 'boolean') {
         setAdminNeedsClaim(data.needsClaim);
       }
-      if (data.username) {
+      if (data.username && !data.needsClaim) {
         setAdminUsername(data.username);
       }
     } catch {
@@ -43,11 +43,14 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     void fetchAdminStatus();
   }, [fetchAdminStatus]);
 
-  const switchMode = (nextMode: 'login' | 'register' | 'admin') => {
+  const switchMode = (nextMode: 'login' | 'register' | 'admin', keepUsername = false) => {
     setMode(nextMode);
     setError(null);
     setPassword('');
     setConfirmPassword('');
+    if (!keepUsername && nextMode !== 'login') {
+      // keep user-entered username when moving to login
+    }
     if (nextMode === 'admin') {
       void fetchAdminStatus();
     }
@@ -58,6 +61,10 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     setError(null);
 
     if (mode === 'admin' && adminNeedsClaim) {
+      if (adminUsername.trim().length < 3) {
+        setError('Username admin minimal 3 karakter.');
+        return;
+      }
       if (password.length < 6) {
         setError('Kata sandi admin minimal 6 karakter.');
         return;
@@ -79,7 +86,11 @@ export const AuthGate: React.FC<AuthGateProps> = ({
       } else if (mode === 'admin') {
         if (adminNeedsClaim) {
           endpoint = '/api/auth/admin-claim';
-          body = { password, name: displayName.trim() || undefined };
+          body = {
+            username: adminUsername,
+            password,
+            name: displayName.trim() || undefined,
+          };
         } else {
           endpoint = '/api/auth/login';
           body = { username: adminUsername, password };
@@ -114,6 +125,9 @@ export const AuthGate: React.FC<AuthGateProps> = ({
     }
   };
 
+  const isDuplicateRegister =
+    mode === 'register' && error?.toLowerCase().includes('sudah terdaftar');
+
   return (
     <div className="min-h-screen bg-[#0E1311] text-[#F5F2EB] flex flex-col justify-center px-4 py-8">
       <div className="max-w-4xl w-full mx-auto grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
@@ -137,7 +151,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           </div>
 
           <p className="text-sm sm:text-base text-[#D2CDC2] leading-relaxed">
-            Setiap pemain masuk dengan <strong>1 akun unik</strong> di HP masing-masing untuk mengontrol ubin, mendeklarasikan Riichi, atau mengklaim Chi, Pon, dan Kan secara real-time.
+            Setiap pemain masuk dengan <strong>1 akun unik</strong> di HP masing-masing untuk mengontrol ubin, mendeklarasikan Riichi, atau mengklaim Chi, Pon, dan Kan secara real-time lewat internet.
           </p>
 
           <div className="space-y-2.5 text-xs text-[#B8B2A6] border-t border-white/10 pt-4">
@@ -217,8 +231,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   </div>
                   <p className="text-[#B8B2A6] leading-relaxed">
                     {adminNeedsClaim
-                      ? 'Buat kata sandi baru untuk mengaktifkan akun admin resmi. Setelah diklaim, hanya kata sandi Anda (atau ADMIN_PASSCODE di Secrets) yang dapat mengakses panel Admin.'
-                      : 'Masukkan kata sandi Admin Sesara untuk memantau meja aktif dan mengelola akun pemain.'}
+                      ? 'Tentukan username, nama tampilan, dan kata sandi untuk mengaktifkan akun Admin Utama.'
+                      : 'Masukkan username dan kata sandi Admin untuk memantau meja aktif dan mengelola akun pemain.'}
                   </p>
                 </div>
 
@@ -226,20 +240,25 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                   <span className="text-[#B8B2A6]">Username Admin</span>
                   <input
                     type="text"
-                    readOnly
+                    required
                     value={adminUsername}
-                    className="w-full min-h-[44px] bg-[#0E1311]/70 border border-white/10 rounded-lg px-3.5 py-2.5 text-sm font-mono text-[#D4A853] focus:outline-none cursor-default"
+                    onChange={(e) =>
+                      setAdminUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))
+                    }
+                    placeholder="contoh: admin01"
+                    maxLength={20}
+                    className="w-full min-h-[44px] bg-[#0E1311] border border-white/15 rounded-lg px-3.5 py-2.5 text-sm font-mono text-[#D4A853] placeholder:text-[#6E695F] focus:outline-none focus:border-[#D4A853]"
                   />
                 </label>
 
                 {adminNeedsClaim && (
                   <label className="block space-y-1.5 text-xs">
-                    <span className="text-[#B8B2A6]">Nama Tampilan Admin (opsional)</span>
+                    <span className="text-[#B8B2A6]">Nama Tampilan Admin</span>
                     <input
                       type="text"
                       value={displayName}
                       onChange={(e) => setDisplayName(e.target.value)}
-                      placeholder="Admin Sesara"
+                      placeholder="contoh: Admin Utama"
                       maxLength={24}
                       className="w-full min-h-[44px] bg-[#0E1311] border border-white/15 rounded-lg px-3.5 py-2.5 text-sm text-[#FAF6EE] placeholder:text-[#6E695F] focus:outline-none focus:border-[#D4A853]"
                     />
@@ -287,7 +306,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                     required
                     value={username}
                     onChange={(e) => setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))}
-                    placeholder="contoh: andi_sesara"
+                    placeholder="contoh: pipa01"
                     maxLength={20}
                     className="w-full min-h-[44px] bg-[#0E1311] border border-white/15 rounded-lg px-3.5 py-2.5 text-sm text-[#FAF6EE] placeholder:text-[#6E695F] focus:outline-none focus:border-[#D4A853]"
                   />
@@ -300,7 +319,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                       type="text"
                       value={displayName}
                       onChange={(e) => setDisplayName(e.target.value)}
-                      placeholder="contoh: Andi Pratama"
+                      placeholder="contoh: Pipa"
                       maxLength={24}
                       className="w-full min-h-[44px] bg-[#0E1311] border border-white/15 rounded-lg px-3.5 py-2.5 text-sm text-[#FAF6EE] placeholder:text-[#6E695F] focus:outline-none focus:border-[#D4A853]"
                     />
@@ -324,8 +343,17 @@ export const AuthGate: React.FC<AuthGateProps> = ({
             )}
 
             {error && (
-              <div className="p-3 rounded-lg bg-[#C83E2B]/15 border border-[#C83E2B]/40 text-xs text-[#F5C2B8]">
-                {error}
+              <div className="p-3 rounded-lg bg-[#C83E2B]/15 border border-[#C83E2B]/40 text-xs text-[#F5C2B8] space-y-2">
+                <div>{error}</div>
+                {isDuplicateRegister && username && (
+                  <button
+                    type="button"
+                    onClick={() => switchMode('login', true)}
+                    className="text-xs font-semibold text-[#D4A853] hover:underline cursor-pointer"
+                  >
+                    Masuk dengan akun @{username} sekarang →
+                  </button>
+                )}
               </div>
             )}
 

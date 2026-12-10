@@ -27,6 +27,8 @@ interface LobbyViewProps {
   profile: PlayerProfile;
   inQueue: boolean;
   queueSize: number;
+  onlineCount?: number;
+  liveRooms?: PublicRoomSummary[];
   room: ClientRoomState | null;
   errorMsg: string | null;
   onJoinQueue: () => void;
@@ -45,6 +47,8 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
   profile,
   inQueue,
   queueSize,
+  onlineCount = 1,
+  liveRooms,
   room,
   errorMsg,
   onJoinQueue,
@@ -65,7 +69,7 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
   const [kuitan, setKuitan] = useState(true);
   const [bonusTiles, setBonusTiles] = useState(false);
   const [isPublic, setIsPublic] = useState(true);
-  const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
+  const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>(liveRooms ?? []);
   const [loadingRooms, setLoadingRooms] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
@@ -85,6 +89,12 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
       setLoadingRooms(false);
     }
   };
+
+  useEffect(() => {
+    if (liveRooms) {
+      setPublicRooms(liveRooms);
+    }
+  }, [liveRooms]);
 
   useEffect(() => {
     if (!room) {
@@ -624,8 +634,8 @@ export const LobbyView: React.FC<LobbyViewProps> = ({
               <h2 className="font-display text-xl font-bold text-[#FAF6EE]">
                 Room Publik Tersedia
               </h2>
-              <p className="text-xs text-[#B8B2A6] mt-0.5">
-                Ketuk meja terbuka untuk langsung duduk dari HP Anda.
+              <p className="text-xs text-[#B8B2A6] mt-0.5 tabular-nums">
+                {onlineCount} Pemain Online · Sinkron otomatis real-time
               </p>
             </div>
             <button

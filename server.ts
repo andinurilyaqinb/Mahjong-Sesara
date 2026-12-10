@@ -12,11 +12,12 @@ import type {
   ServerToClientMessage,
 } from './src/shared/mahjongTypes.ts';
 import { MahjongRoom } from './src/server/mahjongRoom.ts';
-import { ADMIN_USERNAME, store } from './src/server/store.ts';
+import { store } from './src/server/store.ts';
 
 const PORT = 3000;
 
 const app = express();
+app.set('trust proxy', 1);
 app.use(express.json());
 
 // Active rooms & matchmaking state
@@ -44,7 +45,9 @@ function sendToPlayer(playerId: string, msg: ServerToClientMessage): void {
 function kickPreviousSocket(playerId: string, reason: string): void {
   const oldWs = socketByPlayerId.get(playerId);
   if (oldWs) {
-    sendToSocket(oldWs, { type: 'auth:kicked', reason });
+    if (oldWs.readyState === WebSocket.OPEN) {
+      sendToSocket(oldWs, { type: 'auth:kicked', reason });
+    }
     socketToPlayerId.delete(oldWs);
     socketByPlayerId.delete(playerId);
     try {
@@ -55,13 +58,46 @@ function kickPreviousSocket(playerId: string, reason: string): void {
   }
 }
 
+function getPublicRoomsList(): PublicRoomSummary[] {
+  const list: PublicRoomSummary[] = [];
+  for (const room of roomsById.values()) {
+    if (room.status === 'waiting' && room.settings.isPublic) {
+      const hostSeat = room.seats.find((s) => s.playerId === room.hostId);
+      const hostProf = store.getProfile(room.hostId);
+      list.push({
+        roomId: room.roomId,
+        code: room.code,
+        name: room.settings.name,
+        hostName: hostSeat?.name ?? hostProf?.name ?? 'Host',
+        playerCount: room.getOccupiedCount(),
+        settings: room.settings,
+      });
+    }
+  }
+  return list;
+}
+
+function broadcastPublicRooms(): void {
+  const rooms = getPublicRoomsList();
+  const onlineCount = socketByPlayerId.size;
+  for (const playerId of socketByPlayerId.keys()) {
+    sendToPlayer(playerId, {
+      type: 'rooms:update',
+      rooms,
+      onlineCount,
+    });
+  }
+}
+
 function broadcastQueueStatus(): void {
+  const onlineCount = socketByPlayerId.size;
   for (const playerId of socketByPlayerId.keys()) {
     const inQueue = matchmakingQueue.includes(playerId);
     sendToPlayer(playerId, {
       type: 'queue:update',
       inQueue,
       queueSize: matchmakingQueue.length,
+      onlineCount,
     });
   }
 }
@@ -209,17 +245,25 @@ function requireAdmin(req: express.Request, res: express.Response): PlayerProfil
 app.get('/api/auth/admin-status', (_req, res) => {
   res.json({
     needsClaim: store.isAdminClaimRequired(),
-    username: ADMIN_USERNAME,
+    username: store.getAdminUsername(),
   });
 });
 
 app.post('/api/auth/admin-claim', (req, res) => {
-  const { password, name } = req.body as { password?: string; name?: string };
+  const { username, password, name } = req.body as {
+    username?: string;
+    password?: string;
+    name?: string;
+  };
   if (typeof password !== 'string') {
     res.status(400).json({ error: 'Kata sandi admin wajib diisi.' });
     return;
   }
-  const result = store.claimAdminAccount(password, typeof name === 'string' ? name : undefined);
+  const result = store.claimAdminAccount(
+    password,
+    typeof name === 'string' ? name : undefined,
+    typeof username === 'string' ? username : undefined
+  );
   if (!result.ok) {
     res.status(result.status).json({ error: result.error });
     return;
@@ -298,6 +342,43 @@ app.post('/api/profile/name', (req, res) => {
   res.json({ profile: updated });
 });
 
+app.delete('/api/profile/me', (req, res) => {
+  const token = extractBearerToken(req);
+  if (!token) {
+    res.status(401).json({ error: 'Token sesi tidak valid.' });
+    return;
+  }
+  const profile = store.verifyToken(token);
+  if (!profile) {
+    res.status(401).json({ error: 'Sesi telah berakhir.' });
+    return;
+  }
+  const { password } = (req.body ?? {}) as { password?: string };
+  if (typeof password !== 'string' || password.length === 0) {
+    res.status(400).json({ error: 'Masukkan kata sandi saat ini untuk konfirmasi hapus akun.' });
+    return;
+  }
+  const resDel = store.deleteOwnAccount(profile.id, password);
+  if (!resDel.ok) {
+    res.status(resDel.status).json({ error: resDel.error });
+    return;
+  }
+  removeFromQueue(profile.id);
+  const activeRoomId = playerToRoomId.get(profile.id);
+  if (activeRoomId) {
+    const room = roomsById.get(activeRoomId);
+    if (room) {
+      room.removePlayer(profile.id);
+      if (room.getHumanCount() === 0) destroyRoom(room);
+      else broadcastRoomState(room);
+    }
+    playerToRoomId.delete(profile.id);
+    broadcastPublicRooms();
+  }
+  kickPreviousSocket(profile.id, 'Akun Anda dihapus. Anda dapat mendaftar kembali kapan saja.');
+  res.json({ ok: true });
+});
+
 // Admin Management Endpoints
 app.get('/api/admin/overview', (req, res) => {
   const admin = requireAdmin(req, res);
@@ -352,7 +433,54 @@ app.post('/api/admin/rooms/:roomId/close', (req, res) => {
   }
 
   destroyRoom(room);
+  broadcastPublicRooms();
   res.json({ ok: true });
+});
+
+app.post('/api/admin/players', (req, res) => {
+  const admin = requireAdmin(req, res);
+  if (!admin) return;
+
+  const { username, name, password } = req.body as {
+    username?: string;
+    name?: string;
+    password?: string;
+  };
+  if (typeof username !== 'string' || typeof password !== 'string') {
+    res.status(400).json({ error: 'Username dan kata sandi pemain wajib diisi.' });
+    return;
+  }
+  const result = store.adminCreatePlayer(
+    username,
+    typeof name === 'string' && name.trim() ? name : username,
+    password
+  );
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  res.json({ profile: result.profile });
+});
+
+app.post('/api/admin/players/:playerId/password', (req, res) => {
+  const admin = requireAdmin(req, res);
+  if (!admin) return;
+
+  const { password } = req.body as { password?: string };
+  if (typeof password !== 'string') {
+    res.status(400).json({ error: 'Kata sandi baru wajib diisi.' });
+    return;
+  }
+  const result = store.adminResetPlayerPassword(req.params.playerId, password);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  kickPreviousSocket(
+    req.params.playerId,
+    'Kata sandi Anda baru saja diatur ulang oleh Admin. Silakan masuk kembali dengan kata sandi baru.'
+  );
+  res.json({ profile: result.profile });
 });
 
 app.post('/api/admin/players/:playerId/reset', (req, res) => {
@@ -390,6 +518,7 @@ app.delete('/api/admin/players/:playerId', (req, res) => {
       }
     }
     playerToRoomId.delete(targetId);
+    broadcastPublicRooms();
   }
 
   kickPreviousSocket(targetId, 'Akun Anda telah dihapus oleh Admin Sesara.');
@@ -413,22 +542,10 @@ app.get('/api/profile/:id', (req, res) => {
 });
 
 app.get('/api/rooms', (_req, res) => {
-  const list: PublicRoomSummary[] = [];
-  for (const room of roomsById.values()) {
-    if (room.status === 'waiting' && room.settings.isPublic) {
-      const hostSeat = room.seats.find((s) => s.playerId === room.hostId);
-      const hostProf = store.getProfile(room.hostId);
-      list.push({
-        roomId: room.roomId,
-        code: room.code,
-        name: room.settings.name,
-        hostName: hostSeat?.name ?? hostProf?.name ?? 'Host',
-        playerCount: room.getOccupiedCount(),
-        settings: room.settings,
-      });
-    }
-  }
-  res.json({ rooms: list });
+  res.json({
+    rooms: getPublicRoomsList(),
+    onlineCount: socketByPlayerId.size,
+  });
 });
 
 async function startServer(): Promise<void> {
@@ -450,12 +567,42 @@ async function startServer(): Promise<void> {
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws' });
 
+  // Keep internet/mobile connections alive across NAT and reverse-proxy timeouts
+  const aliveSockets = new WeakSet<WebSocket>();
+  const heartbeatInterval = setInterval(() => {
+    for (const client of wss.clients) {
+      if (!aliveSockets.has(client)) {
+        client.terminate();
+        continue;
+      }
+      aliveSockets.delete(client);
+      try {
+        client.ping();
+      } catch {
+        // ignore
+      }
+    }
+  }, 25000);
+
+  wss.on('close', () => clearInterval(heartbeatInterval));
+
   wss.on('connection', (ws: WebSocket) => {
+    aliveSockets.add(ws);
+    ws.on('pong', () => {
+      aliveSockets.add(ws);
+    });
+
     ws.on('message', (raw) => {
+      aliveSockets.add(ws);
       let msg: ClientToServerMessage;
       try {
         msg = JSON.parse(raw.toString()) as ClientToServerMessage;
       } catch {
+        return;
+      }
+
+      if (msg.type === 'ping') {
+        sendToSocket(ws, { type: 'pong' });
         return;
       }
 
@@ -464,17 +611,22 @@ async function startServer(): Promise<void> {
         if (!profile) {
           sendToSocket(ws, {
             type: 'auth:kicked',
-            reason: 'Sesi tidak valid atau akun aktif di HP lain.',
+            reason: 'Sesi berakhir atau tidak valid. Silakan masuk kembali.',
           });
           return;
         }
 
         const existingWs = socketByPlayerId.get(profile.id);
         if (existingWs && existingWs !== ws) {
-          kickPreviousSocket(
-            profile.id,
-            'Akun terhubung di perangkat/tab lain. 1 akun hanya untuk 1 pemain aktif.'
-          );
+          if (existingWs.readyState === WebSocket.OPEN) {
+            kickPreviousSocket(
+              profile.id,
+              'Akun terhubung di perangkat/tab lain. 1 akun hanya untuk 1 pemain aktif.'
+            );
+          } else {
+            socketToPlayerId.delete(existingWs);
+            socketByPlayerId.delete(profile.id);
+          }
         }
 
         socketToPlayerId.set(ws, profile.id);
@@ -484,7 +636,9 @@ async function startServer(): Promise<void> {
           type: 'auth:ok',
           profile,
           queueSize: matchmakingQueue.length,
+          onlineCount: socketByPlayerId.size,
         });
+        broadcastPublicRooms();
 
         // Reconnect into active room if present
         const existingRoomId = playerToRoomId.get(profile.id);
@@ -574,6 +728,7 @@ async function startServer(): Promise<void> {
         roomCodeToId.set(code, roomId);
         playerToRoomId.set(playerId, roomId);
         sendToPlayer(playerId, { type: 'room:state', room: room.getRoomState() });
+        broadcastPublicRooms();
         return;
       }
 
@@ -610,6 +765,7 @@ async function startServer(): Promise<void> {
           const gs = room.getGameStateForPlayer(playerId);
           if (gs) sendToPlayer(playerId, { type: 'game:state', game: gs });
         }
+        broadcastPublicRooms();
         return;
       }
 
@@ -624,29 +780,34 @@ async function startServer(): Promise<void> {
         if (room.getHumanCount() === 0) {
           destroyRoom(room);
         }
+        broadcastPublicRooms();
         return;
       }
 
       if (msg.type === 'room:add_bot') {
         const res = room.addBot(playerId);
         if (!res.ok) sendToSocket(ws, { type: 'error', message: res.error ?? 'Gagal menambah bot.' });
+        else broadcastPublicRooms();
         return;
       }
 
       if (msg.type === 'room:remove_bot') {
         const res = room.removeBot(playerId, msg.seatIndex);
         if (!res.ok) sendToSocket(ws, { type: 'error', message: res.error ?? 'Gagal menghapus bot.' });
+        else broadcastPublicRooms();
         return;
       }
 
       if (msg.type === 'room:update_settings') {
         room.updateSettings(playerId, msg.settings);
+        broadcastPublicRooms();
         return;
       }
 
       if (msg.type === 'room:start') {
         const res = room.startMatch(playerId);
         if (!res.ok) sendToSocket(ws, { type: 'error', message: res.error ?? 'Gagal memulai pertandingan.' });
+        else broadcastPublicRooms();
         return;
       }
 
@@ -691,6 +852,7 @@ async function startServer(): Promise<void> {
             room.setConnected(playerId, false);
           }
         }
+        broadcastPublicRooms();
       }
     });
   });

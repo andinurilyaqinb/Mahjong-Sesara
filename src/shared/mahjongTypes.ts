@@ -246,6 +246,7 @@ export interface ClientGameState {
 }
 
 export type ClientToServerMessage =
+  | { type: 'ping' }
   | { type: 'auth:token'; token: string }
   | { type: 'queue:join' }
   | { type: 'queue:leave' }
@@ -263,9 +264,11 @@ export type ClientToServerMessage =
   | { type: 'game:chat'; text: string };
 
 export type ServerToClientMessage =
-  | { type: 'auth:ok'; profile: PlayerProfile; queueSize: number }
+  | { type: 'pong' }
+  | { type: 'auth:ok'; profile: PlayerProfile; queueSize: number; onlineCount: number }
   | { type: 'auth:kicked'; reason: string }
-  | { type: 'queue:update'; inQueue: boolean; queueSize: number }
+  | { type: 'queue:update'; inQueue: boolean; queueSize: number; onlineCount?: number }
+  | { type: 'rooms:update'; rooms: PublicRoomSummary[]; onlineCount: number }
   | { type: 'room:state'; room: ClientRoomState | null }
   | { type: 'game:state'; game: ClientGameState }
   | { type: 'game:chat'; message: ChatMessage }

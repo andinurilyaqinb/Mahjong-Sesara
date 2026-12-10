@@ -1,23 +1,31 @@
 import React, { useEffect, useState } from 'react';
-import { RefreshCw, Save, Trophy } from 'lucide-react';
+import { RefreshCw, Save, Trash2, Trophy } from 'lucide-react';
 import type { MatchRecord, PlayerProfile } from '../shared/mahjongTypes.ts';
 
 interface LeaderboardViewProps {
   profile: PlayerProfile;
+  authToken?: string;
   onUpdateProfile: (name: string) => void;
   onLogout: () => void;
+  onAccountDeleted?: () => void;
 }
 
 export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
   profile,
+  authToken,
   onUpdateProfile,
   onLogout,
+  onAccountDeleted,
 }) => {
   const [leaderboard, setLeaderboard] = useState<PlayerProfile[]>([]);
   const [matches, setMatches] = useState<MatchRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [editName, setEditName] = useState(profile.name);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [showDeleteBox, setShowDeleteBox] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deletingSelf, setDeletingSelf] = useState(false);
 
   const loadData = async () => {
     setLoading(true);
@@ -51,6 +59,33 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
     onUpdateProfile(editName.trim());
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 1800);
+  };
+
+  const handleDeleteSelf = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!authToken) return;
+    setDeleteError(null);
+    setDeletingSelf(true);
+    try {
+      const res = await fetch('/api/profile/me', {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({ password: deletePassword }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok) {
+        setDeleteError(data.error ?? 'Gagal menghapus akun.');
+        return;
+      }
+      onAccountDeleted?.();
+    } catch {
+      setDeleteError('Gagal terhubung ke server.');
+    } finally {
+      setDeletingSelf(false);
+    }
   };
 
   const winRate =
@@ -130,6 +165,56 @@ export const LeaderboardView: React.FC<LeaderboardViewProps> = ({
               </button>
             </div>
           </form>
+
+          {!profile.isAdmin && authToken && (
+            <div className="pt-2 border-t border-white/10">
+              {!showDeleteBox ? (
+                <button
+                  type="button"
+                  onClick={() => setShowDeleteBox(true)}
+                  className="text-xs text-[#8E887C] hover:text-[#E85D4A] inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Hapus akun ini & daftar ulang
+                </button>
+              ) : (
+                <form onSubmit={handleDeleteSelf} className="space-y-2.5 bg-[#0E1311] p-3 rounded-lg border border-[#C83E2B]/35">
+                  <div className="text-xs text-[#F5C2B8]">
+                    Masukkan kata sandi saat ini untuk menghapus akun @{profile.username} agar dapat mendaftar ulang:
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="password"
+                      required
+                      value={deletePassword}
+                      onChange={(e) => setDeletePassword(e.target.value)}
+                      placeholder="Kata sandi Anda"
+                      className="flex-1 min-h-[40px] bg-[#141B18] border border-white/15 rounded-lg px-3 text-xs text-[#FAF6EE]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={deletingSelf}
+                      className="min-h-[40px] px-3 rounded-lg bg-[#C83E2B] hover:bg-[#D94D39] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+                    >
+                      Hapus
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowDeleteBox(false);
+                        setDeletePassword('');
+                        setDeleteError(null);
+                      }}
+                      className="min-h-[40px] px-3 rounded-lg bg-white/10 text-xs text-[#D2CDC2] cursor-pointer"
+                    >
+                      Batal
+                    </button>
+                  </div>
+                  {deleteError && <div className="text-xs text-[#F5C2B8]">{deleteError}</div>}
+                </form>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Recent Personal Matches */}
