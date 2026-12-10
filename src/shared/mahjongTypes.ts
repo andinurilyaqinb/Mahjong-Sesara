@@ -44,6 +44,7 @@ export interface PlayerProfile {
   username: string;
   name: string;
   avatarIndex: number;
+  isAdmin?: boolean;
   elo: number;
   rankTier: string;
   rankPoints: number;

@@ -12,7 +12,7 @@ import type {
   ServerToClientMessage,
 } from './src/shared/mahjongTypes.ts';
 import { MahjongRoom } from './src/server/mahjongRoom.ts';
-import { store } from './src/server/store.ts';
+import { ADMIN_USERNAME, store } from './src/server/store.ts';
 
 const PORT = 3000;
 
@@ -187,7 +187,46 @@ function extractBearerToken(req: express.Request): string | null {
   return auth.slice(7).trim();
 }
 
+function requireAdmin(req: express.Request, res: express.Response): PlayerProfile | null {
+  const token = extractBearerToken(req);
+  if (!token) {
+    res.status(401).json({ error: 'Token sesi admin wajib disertakan.' });
+    return null;
+  }
+  const profile = store.verifyToken(token);
+  if (!profile) {
+    res.status(401).json({ error: 'Sesi admin telah berakhir atau tidak valid.' });
+    return null;
+  }
+  if (!profile.isAdmin) {
+    res.status(403).json({ error: 'Akses ditolak. Khusus akun Admin Sesara.' });
+    return null;
+  }
+  return profile;
+}
+
 // Auth Endpoints (1 Akun = 1 Pemain)
+app.get('/api/auth/admin-status', (_req, res) => {
+  res.json({
+    needsClaim: store.isAdminClaimRequired(),
+    username: ADMIN_USERNAME,
+  });
+});
+
+app.post('/api/auth/admin-claim', (req, res) => {
+  const { password, name } = req.body as { password?: string; name?: string };
+  if (typeof password !== 'string') {
+    res.status(400).json({ error: 'Kata sandi admin wajib diisi.' });
+    return;
+  }
+  const result = store.claimAdminAccount(password, typeof name === 'string' ? name : undefined);
+  if (!result.ok) {
+    res.status(result.status).json({ error: result.error });
+    return;
+  }
+  res.json({ token: result.token, profile: result.profile });
+});
+
 app.post('/api/auth/register', (req, res) => {
   const { username, name, password } = req.body as {
     username?: string;
@@ -257,6 +296,109 @@ app.post('/api/profile/name', (req, res) => {
   }
   const updated = store.updateDisplayName(profile.id, name);
   res.json({ profile: updated });
+});
+
+// Admin Management Endpoints
+app.get('/api/admin/overview', (req, res) => {
+  const admin = requireAdmin(req, res);
+  if (!admin) return;
+
+  const rooms = Array.from(roomsById.values()).map((room) => ({
+    roomId: room.roomId,
+    code: room.code,
+    name: room.settings.name,
+    status: room.status,
+    gameLength: room.settings.gameLength,
+    isRanked: room.settings.isRanked,
+    isHub: Boolean(room.hubControllerId),
+    playerCount: room.getOccupiedCount(),
+    humanCount: room.getHumanCount(),
+    seats: room.seats.map((s) => ({
+      seatIndex: s.seatIndex,
+      name: s.name,
+      isBot: s.isBot,
+      connected: s.isConnected,
+    })),
+  }));
+
+  res.json({
+    rooms,
+    queueSize: matchmakingQueue.length,
+    players: store.getAllProfiles(),
+  });
+});
+
+app.post('/api/admin/rooms/:roomId/close', (req, res) => {
+  const admin = requireAdmin(req, res);
+  if (!admin) return;
+
+  const room = roomsById.get(req.params.roomId);
+  if (!room) {
+    res.status(404).json({ error: 'Meja tidak ditemukan atau sudah ditutup.' });
+    return;
+  }
+
+  const recipients = new Set<string>();
+  for (const seat of room.seats) {
+    if (seat.playerId && !seat.isBot) recipients.add(seat.playerId);
+  }
+  if (room.hubControllerId) {
+    recipients.add(room.hubControllerId);
+  }
+
+  for (const pid of recipients) {
+    sendToPlayer(pid, { type: 'room:state', room: null });
+    sendToPlayer(pid, { type: 'error', message: 'Meja ditutup oleh Admin Sesara.' });
+  }
+
+  destroyRoom(room);
+  res.json({ ok: true });
+});
+
+app.post('/api/admin/players/:playerId/reset', (req, res) => {
+  const admin = requireAdmin(req, res);
+  if (!admin) return;
+
+  const updated = store.resetPlayerStats(req.params.playerId);
+  if (!updated) {
+    res.status(404).json({ error: 'Akun pemain tidak ditemukan.' });
+    return;
+  }
+  res.json({ profile: updated });
+});
+
+app.delete('/api/admin/players/:playerId', (req, res) => {
+  const admin = requireAdmin(req, res);
+  if (!admin) return;
+
+  const targetId = req.params.playerId;
+  if (targetId === admin.id) {
+    res.status(400).json({ error: 'Akun admin tidak dapat dihapus.' });
+    return;
+  }
+
+  removeFromQueue(targetId);
+  const activeRoomId = playerToRoomId.get(targetId);
+  if (activeRoomId) {
+    const room = roomsById.get(activeRoomId);
+    if (room) {
+      room.removePlayer(targetId);
+      if (room.getHumanCount() === 0) {
+        destroyRoom(room);
+      } else {
+        broadcastRoomState(room);
+      }
+    }
+    playerToRoomId.delete(targetId);
+  }
+
+  kickPreviousSocket(targetId, 'Akun Anda telah dihapus oleh Admin Sesara.');
+  const deleted = store.deletePlayerAccount(targetId);
+  if (!deleted) {
+    res.status(404).json({ error: 'Akun pemain tidak ditemukan.' });
+    return;
+  }
+  res.json({ ok: true });
 });
 
 // Public / Query Endpoints

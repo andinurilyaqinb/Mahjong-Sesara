@@ -4,6 +4,9 @@ import path from 'path';
 import type { MatchRecord, PlayerProfile } from '../shared/mahjongTypes.ts';
 import { getRankTierFromElo } from '../shared/riichiEvaluator.ts';
 
+export const ADMIN_USERNAME = 'admin_sesara';
+const ADMIN_PLAYER_ID = 'admin_sesara_account';
+
 interface AccountAuth {
   playerId: string;
   username: string;
@@ -11,7 +14,14 @@ interface AccountAuth {
   passwordHash: string;
 }
 
+interface AdminCredential {
+  salt: string;
+  passwordHash: string;
+  claimedAt: number;
+}
+
 interface StoreData {
+  adminCredential?: AdminCredential;
   accounts: Record<string, AccountAuth>; // keyed by lowercase username
   profiles: Record<string, PlayerProfile>; // keyed by playerId
   matches: MatchRecord[];
@@ -130,6 +140,12 @@ function verifyPassword(password: string, salt: string, storedHex: string): bool
   return crypto.timingSafeEqual(derived, storedBuf);
 }
 
+function timingSafeStringEqual(a: string, b: string): boolean {
+  const ha = crypto.createHash('sha256').update(a).digest();
+  const hb = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
 class PersistentStore {
   private data: StoreData;
   private sessions = new Map<string, SessionInfo>(); // token -> session
@@ -137,6 +153,10 @@ class PersistentStore {
 
   constructor() {
     this.data = this.load();
+  }
+
+  private getEnvAdminPasscode(): string {
+    return (process.env.ADMIN_PASSCODE ?? '').trim();
   }
 
   private load(): StoreData {
@@ -149,13 +169,13 @@ class PersistentStore {
         const parsed = JSON.parse(raw) as Partial<StoreData>;
         if (parsed && parsed.profiles && Array.isArray(parsed.matches)) {
           const accounts = parsed.accounts ?? {};
-          // Migrate old profiles without username if any
           for (const prof of Object.values(parsed.profiles)) {
             if (!prof.username) {
               prof.username = prof.id.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 20) || 'pemain';
             }
           }
           return {
+            adminCredential: parsed.adminCredential,
             accounts,
             profiles: parsed.profiles,
             matches: parsed.matches,
@@ -190,6 +210,37 @@ class PersistentStore {
     this.saveRaw(this.data);
   }
 
+  private ensureAdminProfile(displayName?: string): PlayerProfile {
+    let profile = this.data.profiles[ADMIN_PLAYER_ID];
+    if (!profile) {
+      profile = {
+        id: ADMIN_PLAYER_ID,
+        username: ADMIN_USERNAME,
+        name: (displayName || 'Admin Sesara').trim().slice(0, 24) || 'Admin Sesara',
+        avatarIndex: 0,
+        isAdmin: true,
+        elo: 1500,
+        rankTier: getRankTierFromElo(1500),
+        rankPoints: 500,
+        gamesPlayed: 0,
+        wins: 0,
+        firstPlaces: 0,
+        secondPlaces: 0,
+        thirdPlaces: 0,
+        fourthPlaces: 0,
+        riichiCount: 0,
+        yakumanCount: 0,
+        createdAt: Date.now(),
+      };
+      this.data.profiles[ADMIN_PLAYER_ID] = profile;
+      this.save();
+    } else if (!profile.isAdmin) {
+      profile.isAdmin = true;
+      this.save();
+    }
+    return profile;
+  }
+
   private issueSingleSession(playerId: string): { token: string; replacedOldToken: string | null } {
     const oldToken = this.activeTokenByPlayerId.get(playerId) ?? null;
     if (oldToken) {
@@ -199,6 +250,39 @@ class PersistentStore {
     this.sessions.set(token, { token, playerId, issuedAt: Date.now() });
     this.activeTokenByPlayerId.set(playerId, token);
     return { token, replacedOldToken: oldToken };
+  }
+
+  isAdminClaimRequired(): boolean {
+    return this.getEnvAdminPasscode() === '' && !this.data.adminCredential;
+  }
+
+  claimAdminAccount(
+    password: string,
+    displayName?: string
+  ): { ok: true; token: string; profile: PlayerProfile } | { ok: false; error: string; status: number } {
+    if (this.getEnvAdminPasscode() !== '' || this.data.adminCredential) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Akun admin sudah diklaim atau dikonfigurasi lewat Secrets. Silakan masuk menggunakan kata sandi admin.',
+      };
+    }
+    if (password.length < 6 || password.length > 64) {
+      return { ok: false, status: 400, error: 'Kata sandi admin minimal 6 karakter.' };
+    }
+
+    const salt = crypto.randomBytes(16).toString('hex');
+    const passwordHash = hashPassword(password, salt);
+    this.data.adminCredential = {
+      salt,
+      passwordHash,
+      claimedAt: Date.now(),
+    };
+    const profile = this.ensureAdminProfile(displayName);
+    this.save();
+
+    const { token } = this.issueSingleSession(profile.id);
+    return { ok: true, token, profile };
   }
 
   registerAccount(
@@ -211,6 +295,12 @@ class PersistentStore {
       return {
         ok: false,
         error: 'Username harus 3–20 karakter (hanya huruf kecil, angka, atau garis bawah).',
+      };
+    }
+    if (username === ADMIN_USERNAME || username === 'admin') {
+      return {
+        ok: false,
+        error: 'Username admin tidak dapat didaftarkan sebagai pemain biasa. Gunakan tab Admin.',
       };
     }
     if (password.length < 4 || password.length > 64) {
@@ -264,6 +354,33 @@ class PersistentStore {
     | { ok: true; token: string; profile: PlayerProfile; replacedOldSession: boolean }
     | { ok: false; error: string } {
     const username = rawUsername.trim().toLowerCase();
+
+    // Admin authentication: process.env.ADMIN_PASSCODE always overrides claimed fallback hash
+    if (username === ADMIN_USERNAME) {
+      const envPass = this.getEnvAdminPasscode();
+      if (envPass !== '') {
+        if (!timingSafeStringEqual(password, envPass)) {
+          return { ok: false, error: 'Kata sandi admin salah.' };
+        }
+        const profile = this.ensureAdminProfile();
+        const { token, replacedOldToken } = this.issueSingleSession(profile.id);
+        return { ok: true, token, profile, replacedOldSession: Boolean(replacedOldToken) };
+      }
+
+      if (!this.data.adminCredential) {
+        return {
+          ok: false,
+          error: 'Akun admin belum diklaim. Silakan klaim kata sandi admin di tab Admin.',
+        };
+      }
+      if (!verifyPassword(password, this.data.adminCredential.salt, this.data.adminCredential.passwordHash)) {
+        return { ok: false, error: 'Kata sandi admin salah.' };
+      }
+      const profile = this.ensureAdminProfile();
+      const { token, replacedOldToken } = this.issueSingleSession(profile.id);
+      return { ok: true, token, profile, replacedOldSession: Boolean(replacedOldToken) };
+    }
+
     const account = this.data.accounts[username];
     if (!account) {
       return { ok: false, error: 'Username atau kata sandi salah.' };
@@ -312,6 +429,45 @@ class PersistentStore {
 
   getProfile(playerId: string): PlayerProfile | null {
     return this.data.profiles[playerId] ?? null;
+  }
+
+  getAllProfiles(): PlayerProfile[] {
+    return Object.values(this.data.profiles).sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  resetPlayerStats(playerId: string): PlayerProfile | null {
+    const prof = this.data.profiles[playerId];
+    if (!prof) return null;
+    prof.elo = 1200;
+    prof.rankTier = getRankTierFromElo(1200);
+    prof.rankPoints = 200;
+    prof.gamesPlayed = 0;
+    prof.wins = 0;
+    prof.firstPlaces = 0;
+    prof.secondPlaces = 0;
+    prof.thirdPlaces = 0;
+    prof.fourthPlaces = 0;
+    prof.riichiCount = 0;
+    prof.yakumanCount = 0;
+    this.save();
+    return prof;
+  }
+
+  deletePlayerAccount(playerId: string): boolean {
+    if (playerId === ADMIN_PLAYER_ID) return false;
+    const prof = this.data.profiles[playerId];
+    if (!prof) return false;
+    delete this.data.profiles[playerId];
+    if (this.data.accounts[prof.username]) {
+      delete this.data.accounts[prof.username];
+    }
+    const activeTok = this.activeTokenByPlayerId.get(playerId);
+    if (activeTok) {
+      this.sessions.delete(activeTok);
+      this.activeTokenByPlayerId.delete(playerId);
+    }
+    this.save();
+    return true;
   }
 
   getLeaderboard(limit = 50): PlayerProfile[] {

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { BookOpen, Home, Trophy } from 'lucide-react';
+import { BookOpen, Home, Shield, Trophy } from 'lucide-react';
 import type {
   ClientGameState,
   ClientRoomState,
@@ -13,6 +13,7 @@ import { LobbyView } from './components/LobbyView.tsx';
 import { LeaderboardView } from './components/LeaderboardView.tsx';
 import { RulebookView } from './components/RulebookView.tsx';
 import { MahjongTable } from './components/MahjongTable.tsx';
+import { AdminPanelView } from './components/AdminPanelView.tsx';
 
 export default function App() {
   // Token kept strictly in React memory (1 akun = 1 sesi perangkat aktif)
@@ -20,7 +21,7 @@ export default function App() {
   const [profile, setProfile] = useState<PlayerProfile | null>(null);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'lobby' | 'ranking' | 'rules'>('lobby');
+  const [activeTab, setActiveTab] = useState<'lobby' | 'ranking' | 'rules' | 'admin'>('lobby');
   const [inQueue, setInQueue] = useState(false);
   const [queueSize, setQueueSize] = useState(0);
   const [room, setRoom] = useState<ClientRoomState | null>(null);
@@ -143,6 +144,7 @@ export default function App() {
     setAuthNotice(null);
     setAuthToken(token);
     setProfile(prof);
+    setActiveTab(prof.isAdmin ? 'admin' : 'lobby');
   };
 
   const handleUpdateDisplayName = async (newName: string) => {
@@ -177,6 +179,7 @@ export default function App() {
     setRoom(null);
     setGame(null);
     setInQueue(false);
+    setActiveTab('lobby');
   };
 
   const handleLeaveMatch = () => {
@@ -246,6 +249,19 @@ export default function App() {
               >
                 Panduan
               </button>
+              {profile.isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('admin')}
+                  className={`whitespace-nowrap shrink-0 pb-0.5 transition-colors cursor-pointer ${
+                    activeTab === 'admin'
+                      ? 'text-[#D4A853] border-b border-[#D4A853]'
+                      : 'text-[#B8B2A6] hover:text-[#FAF6EE]'
+                  }`}
+                >
+                  Admin
+                </button>
+              )}
             </nav>
           )}
 
@@ -319,6 +335,8 @@ export default function App() {
             onUpdateProfile={handleUpdateDisplayName}
             onLogout={handleLogout}
           />
+        ) : activeTab === 'admin' && profile.isAdmin ? (
+          <AdminPanelView authToken={authToken} currentProfile={profile} />
         ) : (
           <RulebookView />
         )}
@@ -326,7 +344,11 @@ export default function App() {
 
       {/* Mobile Thumb-Zone Bottom Tab Bar (Only outside active match; compact 56px height) */}
       {!game && (
-        <nav className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-14 bg-[#0E1311]/95 backdrop-blur-md border-t border-white/10 grid grid-cols-3 items-center">
+        <nav
+          className={`md:hidden fixed bottom-0 left-0 right-0 z-30 h-14 bg-[#0E1311]/95 backdrop-blur-md border-t border-white/10 grid ${
+            profile.isAdmin ? 'grid-cols-4' : 'grid-cols-3'
+          } items-center`}
+        >
           <button
             type="button"
             onClick={() => setActiveTab('lobby')}
@@ -357,6 +379,18 @@ export default function App() {
             <BookOpen className="w-5 h-5" />
             <span>Panduan</span>
           </button>
+          {profile.isAdmin && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('admin')}
+              className={`h-full flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium cursor-pointer ${
+                activeTab === 'admin' ? 'text-[#D4A853]' : 'text-[#8E887C]'
+              }`}
+            >
+              <Shield className="w-5 h-5" />
+              <span>Admin</span>
+            </button>
+          )}
         </nav>
       )}
     </div>
